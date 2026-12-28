@@ -56,6 +56,20 @@ def threads(pid):
 import runpy
 cpu=runpy.run_path(str(root/'Marathon.py'))
 state=cpu['state']
+ALL, FAST = cpu['verify']()
+
+def candidate(tid,mask):
+    return mask == tid and mask != ALL and not (mask & ~ALL) and bool(mask & ~FAST)
+
+def allowed(pid):
+    k.OpenProcess.restype=c.c_void_p
+    h=c.c_void_p(cpu['check'](k.OpenProcess(0x1000,False,pid)))
+    try:
+        process,system=c.c_size_t(),c.c_size_t()
+        cpu['check'](k.GetProcessAffinityMask(h,c.byref(process),c.byref(system)))
+        return process.value
+    finally:k.CloseHandle(h)
+
 
 def scan(session):
     raw=threads(session[0])
@@ -68,7 +82,7 @@ def scan(session):
         try:
             if k.GetProcessIdOfThread(handle)!=session[0]:return None
             birth,ticks,mask=cpu['read'](handle)
-            if mask==tid and mask!=65535 and mask & ~63:
+            if candidate(tid,mask):
                 candidates.append(((tid,birth,mask),ticks))
         finally:k.CloseHandle(handle)
     if len(candidates)==1:return candidates[0]
@@ -82,13 +96,14 @@ def active(session):
     handle=c.c_void_p(h)
     try:
         a,_,m=cpu['read'](handle)
-        return k.GetProcessIdOfThread(handle)==pid and a==birth and m==63
+        return k.GetProcessIdOfThread(handle)==pid and a==birth and m==FAST
     finally:k.CloseHandle(handle)
 
 def apply(session,key):
     tid,birth,mask=key
     if game()!=session or pause.exists() or stop.exists():return False
     if active(session):return True
+    if cpu['verify']()!=(ALL,FAST) or allowed(session[0])!=ALL:return False
     h=c.c_void_p(cpu['check'](k.OpenThread(0x820,False,tid)))
     try:
         if k.GetProcessIdOfThread(h)!=session[0]:return False
@@ -98,9 +113,9 @@ def apply(session,key):
         tmp.write_text(json.dumps([session[0],tid,birth,mask]))
         if stop.exists() or pause.exists() or game()!=session:return False
         tmp.replace(state)
-        old=cpu['check'](k.SetThreadAffinityMask(h,63))
+        old=cpu['check'](k.SetThreadAffinityMask(h,FAST))
         try:
-            if old!=mask or cpu['read'](h)[2]!=63:raise ValueError('Affinity changed during verification')
+            if old!=mask or cpu['read'](h)[2]!=FAST:raise ValueError('Affinity changed during verification')
         except Exception:
             cpu['check'](k.SetThreadAffinityMask(h,old))
             raise
@@ -109,7 +124,7 @@ def apply(session,key):
     finally:k.CloseHandle(h)
 
 def monitor():
-    cpu['verify']()
+    log('Fast logical CPUs: '+str([i for i in range(64) if FAST & (1<<i)]))
     if c.sizeof(c.c_void_p)!=8:raise ValueError('Requires 64-bit Python')
     done=current=key=None
     paused=False
@@ -149,11 +164,11 @@ def undo():
         print('No saved active change for the current game.')
         return
     pid,tid,birth,mask=json.loads(state.read_text())
-    if mask!=tid or not 0<mask<65535:raise ValueError('Invalid saved affinity')
+    if not candidate(tid,mask):raise ValueError('Invalid saved affinity')
     h=c.c_void_p(cpu['check'](k.OpenThread(0x820,False,tid)))
     try:
         a,_,m=cpu['read'](h)
-        if k.GetProcessIdOfThread(h)!=pid or (a,m)!=(birth,63):raise ValueError('Thread changed')
+        if k.GetProcessIdOfThread(h)!=pid or (a,m)!=(birth,FAST):raise ValueError('Thread changed')
         cpu['check'](k.SetThreadAffinityMask(h,mask))
         if cpu['read'](h)[2]!=mask:raise ValueError('Restore not verified')
         state.unlink()
@@ -161,11 +176,14 @@ def undo():
     finally:k.CloseHandle(h)
 
 if __name__=='__main__':
+    if sys.argv[1:]==['topology']:
+        print('Fast logical CPUs:',[i for i in range(64) if FAST & (1<<i)])
+        sys.exit()
     if sys.argv[1:]==['undo']:
         pause.touch()
         undo()
         sys.exit()
-    if sys.argv[1:]:sys.exit('Usage: python Watch.py [undo]')
+    if sys.argv[1:]:sys.exit('Usage: python Watch.py [topology|undo]')
     mutex=k.CreateMutexW(None,False,mutex_name)
     if not mutex or c.get_last_error()==183:sys.exit()
     try:

@@ -1,5 +1,28 @@
 import runpy,os
-d=runpy.run_path('Watch.py')
+import struct
+from pathlib import Path
+cpu = runpy.run_path('Marathon.py')
+
+def topology(rows):
+    return cpu['masks'](b''.join(
+        struct.pack('<IIIHBB2xB13x',32,0,i,group,i,core,level)
+        for group,i,core,level in rows))
+
+assert topology([(0,i,i//2,int(i<6)) for i in range(16)])==(65535,63)
+# Representative hybrid layout with single-threaded efficient cores first.
+assert topology([(0,i,i,0) for i in range(8)] +
+                [(0,i,8+(i-8)//2,1) for i in range(8,24)])==(0xffffff,0xffff00)
+assert topology([(0,0,0,1),(0,1,1,3),(0,2,2,0),(0,40,3,3)])==(
+    7+(1<<40),2+(1<<40))
+for bad in [[],[(0,0,0,1)],[(0,0,0,0),(1,1,1,1)],
+            [(0,0,0,0),(0,1,0,1)],[(0,0,0,1),(0,0,1,0)]]:
+    try:topology(bad)
+    except ValueError:continue
+    raise AssertionError(bad)
+print('Topology fixtures passed')
+
+try:d=runpy.run_path('Watch.py')
+except ValueError as exc:print('Skipping live topology:',exc);raise SystemExit(0)
 assert d['scan']((os.getpid(),0)) is None
 g=d['monitor'].__globals__
 class Clock:
