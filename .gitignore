@@ -1,0 +1,8 @@
+*
+!.gitignore
+!Watch.py
+!Marathon.py
+!Watcher-controls.cmd
+!README.md
+!test_watch.py
+!LICENSE
