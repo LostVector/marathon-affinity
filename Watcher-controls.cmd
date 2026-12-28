@@ -11,7 +11,7 @@ if errorlevel 3 (
  echo Stop requested. Allow up to 15 seconds.
 ) else if errorlevel 2 (
  if exist watch.paused del /q watch.paused
- echo Resume requested. If stopped, start Wait-for-Marathon.cmd.
+ echo Resume requested. If stopped, run python Watch.py.
 ) else if errorlevel 1 (
  echo pause>watch.paused
  echo Pause requested.
