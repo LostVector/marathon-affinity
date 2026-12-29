@@ -58,8 +58,14 @@ cpu=runpy.run_path(str(root/'Marathon.py'))
 state=cpu['state']
 ALL, FAST = cpu['verify']()
 
-def candidate(tid,mask):
-    return mask == tid and mask != ALL and not (mask & ~ALL) and bool(mask & ~FAST)
+def candidate(mask, process_mask):
+    return 0 < mask < process_mask and not (mask & ~process_mask)
+
+
+def topology_description():
+    if FAST == ALL:
+        return 'Windows reports one CPU efficiency class. Observation only.'
+    return 'Fast logical CPUs: ' + str([i for i in range(64) if FAST & (1 << i)])
 
 def allowed(pid):
     k.OpenProcess.restype=c.c_void_p
@@ -72,6 +78,7 @@ def allowed(pid):
 
 
 def scan(session):
+    process_mask = allowed(session[0])
     raw=threads(session[0])
     if not raw:return None
     candidates=[]
@@ -81,14 +88,14 @@ def scan(session):
         handle=c.c_void_p(h)
         try:
             if k.GetProcessIdOfThread(handle)!=session[0]:return None
-            birth,ticks,mask=cpu['read'](handle)
-            if candidate(tid,mask):
-                candidates.append(((tid,birth,mask),ticks))
+            birth,_,mask=cpu['read'](handle)
+            if candidate(mask, process_mask):
+                candidates.append((tid,birth,mask,process_mask))
         finally:k.CloseHandle(handle)
     if len(candidates)==1:return candidates[0]
 
 def active(session):
-    if not state.exists():return False
+    if FAST == ALL or not state.exists():return False
     pid,tid,birth,_=json.loads(state.read_text())
     if pid!=session[0]:return False
     h=k.OpenThread(0x800,False,tid)
@@ -100,10 +107,12 @@ def active(session):
     finally:k.CloseHandle(handle)
 
 def apply(session,key):
-    tid,birth,mask=key
+    tid,birth,mask,process_mask=key
+    if FAST == ALL or process_mask != ALL or not (mask & ~FAST):return False
     if game()!=session or pause.exists() or stop.exists():return False
     if active(session):return True
     if cpu['verify']()!=(ALL,FAST) or allowed(session[0])!=ALL:return False
+    if scan(session) != key:return False
     h=c.c_void_p(cpu['check'](k.OpenThread(0x820,False,tid)))
     try:
         if k.GetProcessIdOfThread(h)!=session[0]:return False
@@ -124,9 +133,9 @@ def apply(session,key):
     finally:k.CloseHandle(h)
 
 def monitor():
-    log('Fast logical CPUs: '+str([i for i in range(64) if FAST & (1<<i)]))
+    log(topology_description())
     if c.sizeof(c.c_void_p)!=8:raise ValueError('Requires 64-bit Python')
-    done=current=key=None
+    done=current=key=reported=None
     paused=False
     log('Running. Waiting for Marathon.')
     while not stop.exists():
@@ -136,24 +145,30 @@ def monitor():
         if paused:log('Resumed.');paused=False
         session=game()
         if session!=current:
-            current=session;key=None
+            current=session;key=reported=None
             log('Scanning for a unique restricted thread.' if session else 'Waiting for next launch.')
         if not session or session==done:time.sleep(1);continue
         try:
             if active(session):
                 done=session;log('Already applied. Waiting for next launch.');continue
-            row=scan(session)
-            now=time.monotonic()
-            if not row:key=None
-            elif row[0]!=key:
-                key,ticks=row;start=now;count=0
-            elif now-start>=2:
-                busy=(row[1]-ticks)/1e7/(now-start)
-                count=count+1 if busy>=0.5 and now-start<3.5 else 0
-                start=now;ticks=row[1]
-                if count==3:
-                    if apply(session,key):done=session
-                    key=None
+            row = scan(session)
+            now = time.monotonic()
+            if row is None:
+                key = None
+            elif row != key or now - last_sample > 2.5:
+                key = row
+                first_sample = last_sample = now
+            else:
+                last_sample = now
+                if now - first_sample >= 6:
+                    tid, _, mask, process_mask = key
+                    if FAST == ALL or process_mask != ALL or not (mask & ~FAST):
+                        if key != reported:
+                            log(f'Observed thread {tid} with mask {mask:#x} '
+                                f'(process mask {process_mask:#x}).')
+                            reported = key
+                    elif apply(session, key):
+                        done = session
         except (OSError,ValueError) as exc:
             log('Check failed: '+str(exc));key=None;time.sleep(4)
         time.sleep(1)
@@ -164,7 +179,7 @@ def undo():
         print('No saved active change for the current game.')
         return
     pid,tid,birth,mask=json.loads(state.read_text())
-    if not candidate(tid,mask):raise ValueError('Invalid saved affinity')
+    if not candidate(mask,ALL):raise ValueError('Invalid saved affinity')
     h=c.c_void_p(cpu['check'](k.OpenThread(0x820,False,tid)))
     try:
         a,_,m=cpu['read'](h)
@@ -177,7 +192,7 @@ def undo():
 
 if __name__=='__main__':
     if sys.argv[1:]==['topology']:
-        print('Fast logical CPUs:',[i for i in range(64) if FAST & (1<<i)])
+        print(topology_description())
         sys.exit()
     if sys.argv[1:]==['undo']:
         pause.touch()

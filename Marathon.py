@@ -36,8 +36,8 @@ def masks(data):
                 raise ValueError("Inconsistent CPU topology")
             classes[logical] = level
         offset += size
-    if len(set(classes.values())) < 2:
-        raise ValueError("Windows reports fewer than two CPU efficiency classes")
+    if not classes:
+        raise ValueError("No CPU sets found")
     best = max(classes.values())
     return sum(1 << i for i in classes), sum(1 << i for i in classes if classes[i] == best)
 
